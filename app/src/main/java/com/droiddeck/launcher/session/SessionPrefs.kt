@@ -758,6 +758,13 @@ object SessionPrefs {
         prefs(context).edit().putBoolean("prootFastPath", on).apply()
     }
 
+    /** chroot 双模: "auto"(默认, 有 Root 用 chroot) / "on" / "off" */
+    fun chrootMode(context: Context): String = prefs(context).getString("chrootMode", "auto") ?: "auto"
+
+    fun setChrootMode(context: Context, mode: String) {
+        prefs(context).edit().putString("chrootMode", mode).apply()
+    }
+
     fun cursorComposite(context: Context): Boolean = prefs(context).getBoolean("cursorComposite", false)
 
     fun setCursorComposite(context: Context, on: Boolean) {

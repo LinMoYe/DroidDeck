@@ -31,6 +31,9 @@ object GuestCommand {
     private fun runLogged(context: Context, argv: List<String>, fakeRoot: Boolean, linkDir: File?, extraBinds: List<String>?,
                           fastPath: Boolean, cancelled: AtomicBoolean?, onLine: (String) -> Unit): Int {
         val root = LinuxRuntime.rootDir(context)
+        if (!fakeRoot && ChrootEngine.enabled(context)) {
+            return runChroot(context, root, argv, extraBinds, cancelled, onLine)
+        }
         LinuxRuntime.writeAccounts(context)
         SessionFiles.stage(context, root)
         LinuxNetworkLinkComponent(context, root).publish()
@@ -92,5 +95,48 @@ object GuestCommand {
             watcher?.interrupt()
             OrphanReaper.release(pid)
         }
+    }
+
+    private fun runChroot(context: Context, root: File, argv: List<String>, extraBinds: List<String>?,
+                          cancelled: AtomicBoolean?, onLine: (String) -> Unit): Int {
+        val runtimeDir = File(context.filesDir, ".flatpak-rt").apply { mkdirs() }
+        val binds = LinuxRuntime.binds(context, null, runtimeDir, Environment.getExternalStorageDirectory(), extraBinds)
+        val env = mapOf(
+            "HOME" to "/root", "USER" to "root", "LANG" to "C.UTF-8",
+            "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games",
+            "XDG_RUNTIME_DIR" to LinuxRuntime.GUEST_RUNTIME_DIR,
+            "XDG_DATA_HOME" to "/root/.local/share",
+            "FLATPAK_BWRAP" to FlatpakManager.BWRAP,
+            "DROIDDECK_BWRAP_SOCKET" to BwrapSpawner.socket(context),
+            "XDG_DATA_DIRS" to "/root/.local/share/flatpak/exports/share:/usr/local/share:/usr/share",
+        ) + proxyEnv(context)
+        if (cancelled?.get() == true) return 130
+        val job = ChrootEngine.launch(context, root, binds, env, argv)
+        val watcher = cancelled?.let { flag ->
+            Thread({
+                try {
+                    while (!flag.get()) Thread.sleep(200)
+                    job.cancel()
+                } catch (_: InterruptedException) {
+                }
+            }, "chroot-cancel").apply { isDaemon = true; start() }
+        }
+        try {
+            job.out.bufferedReader().useLines { lines -> lines.forEach(onLine) }
+            job.waitFor()
+            return job.getResult().code
+        } finally {
+            watcher?.interrupt()
+        }
+    }
+
+    private fun proxyEnv(context: Context): Map<String, String> {
+        val hostPort = DownloadSource.proxyHostPort(context)
+        if (hostPort.isEmpty()) return emptyMap()
+        return mapOf(
+            "http_proxy" to "http://$hostPort", "https_proxy" to "http://$hostPort",
+            "HTTP_PROXY" to "http://$hostPort", "HTTPS_PROXY" to "http://$hostPort",
+            "no_proxy" to "localhost,127.0.0.1,::1", "NO_PROXY" to "localhost,127.0.0.1,::1",
+        )
     }
 }
