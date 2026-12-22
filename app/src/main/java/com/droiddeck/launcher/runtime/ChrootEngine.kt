@@ -6,6 +6,7 @@ import com.droiddeck.launcher.session.SessionPrefs
 import com.topjohnwu.superuser.Shell
 import java.io.File
 import java.io.PrintWriter
+import java.util.concurrent.Future
 
 /**
  * chroot 双模引擎。Root 可用(KSU/Magisk, 经 libsu)时以真 chroot 启动客体会话;
@@ -16,7 +17,7 @@ object ChrootEngine {
     const val GUEST_SCRIPT = "chroot_guest.sh"
 
     fun rootAvailable(): Boolean = try {
-        Shell.getShell().use { shell -> shell.isRoot }
+        Shell.getShell().isRoot
     } catch (e: Exception) {
         Log.w(TAG, "root check failed", e)
         false
@@ -24,8 +25,7 @@ object ChrootEngine {
 
     /** "auto"(默认) / "on" / "off" */
     fun enabled(context: Context): Boolean {
-        val pref = SessionPrefs.chrootMode(context)
-        if (pref == "off") return false
+        if (SessionPrefs.chrootMode(context) == "off") return false
         return rootAvailable()
     }
 
@@ -42,7 +42,7 @@ object ChrootEngine {
 
     /**
      * 经 libsu root shell 启动客体会话。binds/env 走临时文件, 避免命令行转义问题。
-     * 输出由调用方从返回的 job.out 读取。
+     * 输出写入 stdout/stderr 列表, 返回 Future 供调用方等待或取消。
      */
     fun launch(
         context: Context,
@@ -50,7 +50,9 @@ object ChrootEngine {
         binds: List<String>,
         env: Map<String, String>,
         argv: List<String>,
-    ): Shell.Job {
+        stdout: List<String>,
+        stderr: List<String>,
+    ): Future<Shell.Result> {
         val script = ensureScript(context)
         val bindsFile = File(context.cacheDir, "chroot-binds.txt").also { f ->
             PrintWriter(f).use { w -> binds.forEach { w.println(it) } }
@@ -65,13 +67,13 @@ object ChrootEngine {
             envFile.absolutePath,
         )
         cmd.addAll(argv)
-        return Shell.su(*cmd.toTypedArray()).to(ArrayList(), ArrayList()).submit()
+        return Shell.cmd(*cmd.toTypedArray()).to(stdout, stderr).enqueue()
     }
 
     fun teardown(context: Context, root: File) {
         val script = ensureScript(context)
         runCatching {
-            Shell.su("sh", script.absolutePath, root.absolutePath, "/dev/null", "/dev/null", "--umount").submit()
+            Shell.cmd("sh", script.absolutePath, root.absolutePath, "/dev/null", "/dev/null", "--umount").submit()
         }.onFailure { Log.w(TAG, "teardown", it) }
     }
 }

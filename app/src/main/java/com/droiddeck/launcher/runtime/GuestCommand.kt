@@ -9,6 +9,7 @@ import com.droiddeck.launcher.session.SessionFiles
 import com.droiddeck.launcher.session.SessionPaths
 import com.droiddeck.launcher.session.SessionPrefs
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 
 object GuestCommand {
@@ -111,20 +112,25 @@ object GuestCommand {
             "XDG_DATA_DIRS" to "/root/.local/share/flatpak/exports/share:/usr/local/share:/usr/share",
         ) + proxyEnv(context)
         if (cancelled?.get() == true) return 130
-        val job = ChrootEngine.launch(context, root, binds, env, argv)
+        val stdout = Collections.synchronizedList(ArrayList<String>())
+        val stderr = Collections.synchronizedList(ArrayList<String>())
+        val future = ChrootEngine.launch(context, root, binds, env, argv, stdout, stderr)
         val watcher = cancelled?.let { flag ->
             Thread({
                 try {
-                    while (!flag.get()) Thread.sleep(200)
-                    job.cancel()
+                    while (!flag.get() && !future.isDone) Thread.sleep(200)
+                    if (flag.get()) future.cancel(true)
                 } catch (_: InterruptedException) {
                 }
             }, "chroot-cancel").apply { isDaemon = true; start() }
         }
         try {
-            job.out.bufferedReader().useLines { lines -> lines.forEach(onLine) }
-            job.waitFor()
-            return job.getResult().code
+            val result = future.get()
+            stdout.forEach(onLine)
+            stderr.forEach(onLine)
+            return result.code
+        } catch (_: InterruptedException) {
+            return 130
         } finally {
             watcher?.interrupt()
         }
