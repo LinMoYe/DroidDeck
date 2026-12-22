@@ -31,10 +31,9 @@ object ChrootEngine {
 
     fun ensureScript(context: Context): File {
         val target = File(context.filesDir, GUEST_SCRIPT)
-        if (!target.exists() || target.length() == 0L) {
-            context.assets.open(GUEST_SCRIPT).use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
+        val asset = context.assets.open(GUEST_SCRIPT).use { it.readBytes() }
+        if (!target.exists() || target.length() != asset.size.toLong() || !target.readBytes().contentEquals(asset)) {
+            target.writeBytes(asset)
             target.setExecutable(true, false)
         }
         return target

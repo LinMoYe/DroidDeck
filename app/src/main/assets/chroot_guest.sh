@@ -49,6 +49,11 @@ if [ -f "$BINDS" ]; then
   done < "$BINDS"
 fi
 
+# ---- 遮罩 DRM 节点: gamescope 走 Wayland 后端(与 proot 模式一致), Turnip 走 kgsl 不受影响 ----
+if [ -d "$R/etc/droiddeck/empty" ] && [ -d "$R/dev/dri" ]; then
+  mountpoint -q "$R/dev/dri" 2>/dev/null || mount -o bind "$R/etc/droiddeck/empty" "$R/dev/dri" 2>/dev/null
+fi
+
 # ---- 网络 ----
 echo 'nameserver 223.5.5.5' > "$R/etc/resolv.conf" 2>/dev/null
 
