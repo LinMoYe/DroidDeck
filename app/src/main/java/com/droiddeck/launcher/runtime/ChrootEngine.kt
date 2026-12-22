@@ -40,6 +40,12 @@ object ChrootEngine {
         return target
     }
 
+    /** libsu 把每个参数当独立命令, 这里拼成一条 shell 命令 */
+    private fun shCommand(args: List<String>): String = args.joinToString(" ") { arg ->
+        if (arg.matches(Regex("[A-Za-z0-9/._=:,+-]+"))) arg
+        else "'" + arg.replace("'", "'\\''") + "'"
+    }
+
     /**
      * 经 libsu root shell 启动客体会话。binds/env 走临时文件, 避免命令行转义问题。
      * 输出写入 stdout/stderr 列表, 返回 Future 供调用方等待或取消。
@@ -67,7 +73,7 @@ object ChrootEngine {
             envFile.absolutePath,
         )
         cmd.addAll(argv)
-        return Shell.cmd(*cmd.toTypedArray()).to(stdout, stderr).enqueue()
+        return Shell.cmd(shCommand(cmd)).to(stdout, stderr).enqueue()
     }
 
     /**
@@ -93,7 +99,7 @@ object ChrootEngine {
             "--raw",
         )
         cmd.addAll(argv)
-        return Shell.cmd(*cmd.toTypedArray()).to(stdout, stderr).enqueue()
+        return Shell.cmd(shCommand(cmd)).to(stdout, stderr).enqueue()
     }
 
     /**
@@ -134,14 +140,14 @@ object ChrootEngine {
     /** root 通道终止会话进程(应用自身 uid 无法向 root 进程发信号) */
     fun stopSession(pid: Int) {
         runCatching {
-            Shell.cmd("kill", "-15", pid.toString()).submit()
+            Shell.cmd("kill -15 $pid").submit()
         }.onFailure { Log.w(TAG, "stopSession $pid", it) }
     }
 
     fun teardown(context: Context, root: File) {
         val script = ensureScript(context)
         runCatching {
-            Shell.cmd("sh", script.absolutePath, root.absolutePath, "/dev/null", "/dev/null", "--umount").submit()
+            Shell.cmd(shCommand(listOf("sh", script.absolutePath, root.absolutePath, "/dev/null", "/dev/null", "--umount"))).submit()
         }.onFailure { Log.w(TAG, "teardown", it) }
     }
 }
