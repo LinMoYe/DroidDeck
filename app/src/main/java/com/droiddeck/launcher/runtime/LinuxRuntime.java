@@ -44,6 +44,22 @@ public final class LinuxRuntime {
     private LinuxRuntime() {}
 
     public static File rootDir(Context context) {
+        // 多发行版支持: rootfs/current 指针指向活动发行版, 缺省回退内置 linuxfs
+        java.io.File pointer = new java.io.File(context.getFilesDir(), "rootfs/current");
+        try {
+            byte[] raw = new byte[128];
+            int n;
+            try (java.io.FileInputStream in = new java.io.FileInputStream(pointer)) {
+                n = in.read(raw);
+            }
+            if (n > 0) {
+                String id = new String(raw, 0, n, java.nio.charset.StandardCharsets.UTF_8).trim();
+                if (!id.isEmpty() && id.matches("[A-Za-z0-9._-]+")) {
+                    return new java.io.File(context.getFilesDir(), "rootfs/" + id);
+                }
+            }
+        } catch (java.io.IOException ignored) {
+        }
         return new File(context.getFilesDir(), DIR);
     }
 
