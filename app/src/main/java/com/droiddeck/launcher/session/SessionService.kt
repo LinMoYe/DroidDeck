@@ -44,6 +44,7 @@ import com.droiddeck.launcher.frontend.GameLaunchLink
 import com.droiddeck.launcher.input.FakeInputWriter
 import com.droiddeck.launcher.input.SteamControllerBle
 import com.droiddeck.launcher.runtime.BwrapSpawner
+import com.droiddeck.launcher.runtime.ChrootEngine
 import com.droiddeck.launcher.runtime.LinuxNetworkLinkComponent
 import com.droiddeck.launcher.runtime.LinuxRuntime
 import com.droiddeck.launcher.runtime.ProotFastPath
@@ -51,6 +52,7 @@ import com.droiddeck.launcher.runtime.UserApps
 import com.droiddeck.launcher.wayland.WaylandCompositor
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -743,44 +745,74 @@ class SessionService : Service() {
             return
         }
 
-        val line = command.joinToString(" ") {
-            it.replace("\\", "\\\\").replace(" ", "\\ ")
-        }
         watchLaunchRequests(sessionRoot)
         watchSyncWanted(root)
         EsyncPacks.fetchInBackground(this, root)
-        val pid = HostProcess.start(line, hostEnv.asArray(), root, { status ->
-            if (gen != sessionGen) {
-                Log.i(TAG, "an earlier session's process ended ($status); the current one carries on")
-                return@start
-            }
-            val program = programStatus(sessionRoot)
-            Log.i(TAG, "session ended: $status" + if (program != null) " (program $program)" else "")
-            stopSession(program ?: status ?: -1, gen)
-        }, null, sessionLog.takeIf { "PROOT_PROFILE=1" in hostEnv.asArray() })
-        Log.i(TAG, "session pid $pid, log ${sessionLog.path}")
-        if (gen != sessionGen || !SessionState.running) {
-            Log.i(TAG, "session stopped while its guest was starting; taking it down")
-            if (gen == sessionGen) {
-                launchWatcher?.stopWatching()
-                launchWatcher = null
-                syncWatcher?.stopWatching()
-                syncWatcher = null
-                components.reversed().forEach { runCatching { it.stop() } }
-                components.clear()
-            }
-            if (pid > 1) Thread({ teardown(pid) }, "session-teardown").start()
-            return
-        }
-        sessionPid = pid
-        if (pid > 1) {
-            raiseTracer(pid, gen)
-            SessionEvents.guestStarted(pid)
+        if (ChrootEngine.enabled(this)) {
+            val chrootBinds = LinuxRuntime.binds(
+                this, sessionRoot, runtimeDir, Environment.getExternalStorageDirectory(), binds,
+            )
+            ChrootEngine.launchSession(this, root, chrootBinds, guest, onPid = { pid ->
+                if (gen != sessionGen || !SessionState.running) {
+                    if (pid > 1) ChrootEngine.stopSession(pid)
+                    return@launchSession
+                }
+                sessionPid = pid
+                if (pid > 1) {
+                    raiseTracer(pid, gen)
+                    SessionEvents.guestStarted(pid)
+                } else {
+                    SessionEvents.record("guest.start_failed", mapOf("pid" to pid))
+                    failSession(gen, "GUEST_START_FAILED", "The chroot guest could not be started", pid)
+                    stopSession(-1, gen)
+                }
+            }, onExit = { status ->
+                if (gen != sessionGen) {
+                    Log.i(TAG, "chroot: an earlier session's process ended ($status); the current one carries on")
+                    return@launchSession
+                }
+                val program = programStatus(sessionRoot)
+                Log.i(TAG, "session ended: $status" + if (program != null) " (program $program)" else "")
+                stopSession(program ?: status ?: -1, gen)
+            })
+            Log.i(TAG, "chroot session launched, log ${sessionLog.path}")
         } else {
-            SessionEvents.record("guest.start_failed", mapOf("pid" to pid))
-            failSession(gen, "GUEST_START_FAILED", "The guest process could not be started", pid)
-            stopSession(-1, gen)
-            return
+            val line = command.joinToString(" ") {
+                it.replace("\\", "\\\\").replace(" ", "\\ ")
+            }
+            val pid = HostProcess.start(line, hostEnv.asArray(), root, { status ->
+                if (gen != sessionGen) {
+                    Log.i(TAG, "an earlier session's process ended ($status); the current one carries on")
+                    return@start
+                }
+                val program = programStatus(sessionRoot)
+                Log.i(TAG, "session ended: $status" + if (program != null) " (program $program)" else "")
+                stopSession(program ?: status ?: -1, gen)
+            }, null, sessionLog.takeIf { "PROOT_PROFILE=1" in hostEnv.asArray() })
+            Log.i(TAG, "session pid $pid, log ${sessionLog.path}")
+            if (gen != sessionGen || !SessionState.running) {
+                Log.i(TAG, "session stopped while its guest was starting; taking it down")
+                if (gen == sessionGen) {
+                    launchWatcher?.stopWatching()
+                    launchWatcher = null
+                    syncWatcher?.stopWatching()
+                    syncWatcher = null
+                    components.reversed().forEach { runCatching { it.stop() } }
+                    components.clear()
+                }
+                if (pid > 1) Thread({ teardown(pid) }, "session-teardown").start()
+                return
+            }
+            sessionPid = pid
+            if (pid > 1) {
+                raiseTracer(pid, gen)
+                SessionEvents.guestStarted(pid)
+            } else {
+                SessionEvents.record("guest.start_failed", mapOf("pid" to pid))
+                failSession(gen, "GUEST_START_FAILED", "The guest process could not be started", pid)
+                stopSession(-1, gen)
+                return
+            }
         }
         if (gen == sessionGen && SessionState.running) {
             suspendController = SessionSuspendController(
@@ -1357,6 +1389,10 @@ class SessionService : Service() {
     }
 
     private fun teardown(prootPid: Int, expectedStartTime: Long? = null) {
+        if (ChrootEngine.enabled(this)) {
+            ChrootEngine.stopSession(prootPid)
+            return
+        }
         fun stillSameProcess(): Boolean = expectedStartTime == null || readStat(prootPid)?.second == expectedStartTime
         if (!stillSameProcess()) return
         val tree = descendants(prootPid)

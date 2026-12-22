@@ -61,4 +61,9 @@ if [ -f "$ENVF" ]; then
 fi
 
 # ---- 进入 ----
+echo $$ > "$R/run/droiddeck-guest.pid" 2>/dev/null
+if [ "${1:-}" = "--raw" ]; then
+  shift
+  exec chroot "$R" "$@"
+fi
 exec chroot "$R" /usr/bin/env -i $ENVV "$@"

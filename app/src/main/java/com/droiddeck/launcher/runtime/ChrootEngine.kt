@@ -50,8 +50,8 @@ object ChrootEngine {
         binds: List<String>,
         env: Map<String, String>,
         argv: List<String>,
-        stdout: List<String>,
-        stderr: List<String>,
+        stdout: List<String>?,
+        stderr: List<String>?,
     ): Future<Shell.Result> {
         val script = ensureScript(context)
         val bindsFile = File(context.cacheDir, "chroot-binds.txt").also { f ->
@@ -68,6 +68,74 @@ object ChrootEngine {
         )
         cmd.addAll(argv)
         return Shell.cmd(*cmd.toTypedArray()).to(stdout, stderr).enqueue()
+    }
+
+    /**
+     * 会话路径: guest 命令自带 /usr/bin/env -i 包装, 直接原样交给 chroot 执行(--raw)。
+     */
+    fun launchRaw(
+        context: Context,
+        root: File,
+        binds: List<String>,
+        argv: List<String>,
+        stdout: List<String>?,
+        stderr: List<String>?,
+    ): Future<Shell.Result> {
+        val script = ensureScript(context)
+        val bindsFile = File(context.cacheDir, "chroot-binds.txt").also { f ->
+            PrintWriter(f).use { w -> binds.forEach { w.println(it) } }
+        }
+        val cmd = arrayListOf(
+            "sh", script.absolutePath,
+            root.absolutePath,
+            bindsFile.absolutePath,
+            "/dev/null",
+            "--raw",
+        )
+        cmd.addAll(argv)
+        return Shell.cmd(*cmd.toTypedArray()).to(stdout, stderr).enqueue()
+    }
+
+    /**
+     * 会话专用: 启动后从 guest 侧 pid 文件取回进程号, 结束时回调退出码。
+     * 输出不缓存(客体会话自己写日志)。
+     */
+    fun launchSession(
+        context: Context,
+        root: File,
+        binds: List<String>,
+        argv: List<String>,
+        onPid: (Int) -> Unit,
+        onExit: (Int) -> Unit,
+    ) {
+        val future = launchRaw(context, root, binds, argv, null, null)
+        val pidFile = File(File(root, "run"), "droiddeck-guest.pid")
+        Thread({
+            var pid = -1
+            val deadline = System.currentTimeMillis() + 20000
+            while (System.currentTimeMillis() < deadline && pid <= 1) {
+                try {
+                    val text = pidFile.readText().trim()
+                    if (text.isNotEmpty()) pid = text.toInt()
+                } catch (_: Exception) {
+                }
+                if (pid <= 1) Thread.sleep(200)
+            }
+            onPid(pid)
+        }, "chroot-pid").apply { isDaemon = true }.start()
+        Thread({
+            try {
+                onExit(future.get().code)
+            } catch (_: Exception) {
+            }
+        }, "chroot-exit").apply { isDaemon = true }.start()
+    }
+
+    /** root 通道终止会话进程(应用自身 uid 无法向 root 进程发信号) */
+    fun stopSession(pid: Int) {
+        runCatching {
+            Shell.cmd("kill", "-15", pid.toString()).submit()
+        }.onFailure { Log.w(TAG, "stopSession $pid", it) }
     }
 
     fun teardown(context: Context, root: File) {
